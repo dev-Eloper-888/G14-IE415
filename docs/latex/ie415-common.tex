@@ -1,0 +1,83 @@
+% Shared preamble for all IE415 Group 14 documents.
+% Usage in each document:  \def\doctype{Technical Report} \input{ie415-common}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage[hidelinks,colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black,citecolor=blue!60!black]{hyperref}
+
+\definecolor{ietheme}{HTML}{14B8A6}
+\definecolor{codebg}{HTML}{F4F4F5}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{IE415: Control of Autonomous Systems}
+\fancyhead[R]{\doctype}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15},
+  breaklines=true, columns=fullflexible,
+  keepspaces=true, showstringspaces=false,
+  xleftmargin=0.5em, xrightmargin=0.5em
+}
+
+% Frame / transform notation:  \T{W}{C}  ->  {}^{W}T_{C}
+\newcommand{\T}[2]{{}^{#1}\!T_{#2}}
+\newcommand{\R}[2]{{}^{#1}\!R_{#2}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\fig}[3]{% file, width, caption
+  \begin{figure}[h!]\centering
+  \IfFileExists{#1}{\includegraphics[width=#2]{#1}}{\fbox{\parbox{0.8\linewidth}{\centering Missing figure: \texttt{\detokenize{#1}}}}}
+  \caption{#3}\end{figure}}
+
+% Title page shared by all documents
+\newcommand{\ietitlepage}[1]{% subtitle line
+\begin{titlepage}
+\centering
+\vspace*{1.5cm}
+{\Large\bfseries DA-IICT\par}
+{\large Dhirubhai Ambani University\par}
+\vspace{1.2cm}
+{\Large\bfseries IE415\par}
+{\large Control of Autonomous Systems\par}
+\vspace{1.4cm}
+\rule{\linewidth}{0.6pt}\par\vspace{0.4cm}
+{\huge\bfseries \doctype\par}
+\vspace{0.5cm}
+{\LARGE\bfseries Visual--Inertial SLAM with\\ Fiducial Landmark Anchors\par}
+\vspace{0.4cm}\rule{\linewidth}{0.6pt}\par
+\vspace{1.0cm}
+#1
+\vspace{1.4cm}
+{\bfseries Submitted by (Group 14)\par}
+\vspace{0.3cm}
+\begin{tabular}{ll}
+202401138 & DEV PARMAR\\
+202401193 & AARUSHI SHAH\\
+\end{tabular}
+\vfill
+{December 2026\par}
+\end{titlepage}}
+
+\newcommand{\projectfacts}{%
+\begin{tabular}{rl}
+\textbf{Selected architecture:} & Phone--laptop hybrid (C) with offline replay (E)\\
+\textbf{Estimator:} & 15-state error-state EKF with online ArUco landmarks (own implementation)\\
+\textbf{Sensor platform:} & Smartphone camera + IMU (OpenCamera Sensors / own Android app)\\
+\textbf{Interface:} & React web dashboard, packaged as a Windows desktop app\\
+\end{tabular}\par}

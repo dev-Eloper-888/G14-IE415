@@ -1,0 +1,131 @@
+\documentclass[11pt]{article}
+\def\doctype{Source Code and Build Instructions}
+\input{ie415-common}
+
+\begin{document}
+\ietitlepage{\projectfacts}
+\tableofcontents
+\newpage
+
+\section{Repository Layout}
+\begin{lstlisting}
+VISlam.pyw                  desktop app launcher (no console window)
+S21FE_Kalibr_IMU_SAVE.yaml  S21 FE camera calibration (Kalibr / ORB-SLAM3 format)
+samples/                    OpenCamera recordings, checkerboard photos, OnePlus calibration
+android/                    Android app (Kotlin) with Live streaming tab
+backend/app/                FastAPI app: api/v1/endpoints, services, models, core/config.py
+backend/tests/              pytest suite
+frontend/                   React dashboard (production build in frontend/dist)
+scripts/                    build_app.ps1, import_opencamera.py, calibrate_from_photos.py,
+                            run_vi_slam.py, replay_live_stream.py, evaluate_dataset_benchmark.py
+results/<dataset>/          VI-SLAM outputs (3D map, trajectory CSV, metrics)
+docs/                       dataset specification, these LaTeX documents
+\end{lstlisting}
+
+\section{Prerequisites}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Tool & Version / note \\ \midrule
+Python & 3.11 or newer (tested with 3.14) \\
+Node.js & 18 or newer \\
+Microsoft Edge & for the desktop app window (ships with Windows 11) \\
+JDK 17+, Android SDK (API 35) & only to build the Android app \\
+\bottomrule
+\end{tabularx}
+
+\section{Data Directory}
+Datasets and calibration profiles are stored outside the repository. Defaults
+(\texttt{backend/app/core/config.py}) can be overridden by environment variables:
+\begin{tabularx}{\linewidth}{@{}lll@{}}
+\toprule
+Setting & Default & Variable \\ \midrule
+Data root & \texttt{F:\textbackslash IE415\_DATA} & \texttt{IE415\_DATA\_DIR} \\
+Datasets & \texttt{<root>\textbackslash extracted} & \texttt{IE415\_EXTRACTED\_DIR} \\
+Uploads & \texttt{<root>\textbackslash uploads} & \texttt{IE415\_UPLOAD\_DIR} \\
+Temporary files & \texttt{<root>\textbackslash temp} & \texttt{IE415\_TEMP\_DIR} \\
+Calibration profiles & \texttt{<root>\textbackslash calibration} & \texttt{IE415\_CALIB\_DIR} \\
+\bottomrule
+\end{tabularx}
+If the data root is not writable, set \texttt{IE415\_ALLOW\_FALLBACK=true} to use \texttt{<project>\textbackslash datasets}.
+
+\section{Install}
+From the project root (PowerShell):
+\begin{lstlisting}
+python -m pip install -r backend/requirements.txt
+npm --prefix frontend install
+\end{lstlisting}
+
+\section{Run}
+\subsection{Desktop app}
+\begin{lstlisting}
+powershell -ExecutionPolicy Bypass -File scripts\build_app.ps1
+\end{lstlisting}
+This builds the dashboard and creates a \emph{VI-SLAM Dashboard} shortcut (Desktop and Start Menu).
+The shortcut starts the backend on \texttt{127.0.0.1:8010}, opens the dashboard in an Edge app window
+and stops the backend when the window is closed. Backend log: \texttt{logs\textbackslash backend.log}.
+
+\subsection{Development mode}
+\begin{lstlisting}
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001
+$env:VITE_API_BASE_URL = "http://127.0.0.1:8001"; npm --prefix frontend run dev
+\end{lstlisting}
+Dashboard: \url{http://127.0.0.1:5173}; API documentation: \url{http://127.0.0.1:8001/docs}.
+
+\section{Reproducing the Results}
+\subsection{Calibration}
+\begin{lstlisting}
+python scripts/calibrate_from_photos.py "samples/IMG_20261208_06*.jpg" --out samples/calib_photos_20261208.yaml
+\end{lstlisting}
+
+\subsection{Import recordings}
+\begin{lstlisting}
+python scripts/import_opencamera.py 20261208_035232 20261208_035618
+python scripts/import_opencamera.py 20261208_062909 20261208_063154 --calib samples/calib_photos_20261208.yaml --device "OnePlus CPH2805"
+\end{lstlisting}
+The importer registers the given calibration as the \emph{active} profile. VI-SLAM always uses the
+active profile, so activate the matching one (dashboard: Camera Calibration) before processing a
+recording of the other phone.
+
+\subsection{VI-SLAM}
+\begin{lstlisting}
+python scripts/run_vi_slam.py opencamera_20261208_035232
+python scripts/run_vi_slam.py opencamera_20261208_035618 --map-from opencamera_20261208_035232
+python scripts/run_vi_slam.py opencamera_20261208_062909
+python scripts/run_vi_slam.py opencamera_20261208_063154
+\end{lstlisting}
+Options: \texttt{--map-from <dataset>} (relocalise on a saved map), \texttt{--no-vertical} (disable
+the walking constraint), \texttt{--out <dir>}. Equivalent API: \texttt{POST /api/v1/slam/\{id\}/run}.
+
+\subsection{Live streaming}
+Allow TCP port 8765 once (administrator PowerShell):
+\begin{lstlisting}
+New-NetFirewallRule -DisplayName "IE415 live" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow
+\end{lstlisting}
+Install the Android app, open its \emph{Live} tab and enter the laptop IP shown in the dashboard's
+Live Stream tab. Without a phone:
+\begin{lstlisting}
+python scripts/replay_live_stream.py opencamera_20261208_035232 --speed 2
+\end{lstlisting}
+
+\subsection{Tests}
+\begin{lstlisting}
+python -m pytest backend/tests -o addopts="" -q
+\end{lstlisting}
+Last run: 70 passed, 21 skipped (the skipped tests need datasets of an earlier phone that are not part of this submission).
+
+\section{Building the Android App}
+\begin{lstlisting}
+cd android; .\gradlew.bat assembleDebug
+adb install -r .\app\build\outputs\apk\debug\app-debug.apk
+\end{lstlisting}
+
+\section{Implemented vs.\ Reused Components}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Implemented by the team & Error-state EKF with online ArUco landmarks, re-anchoring, map reuse; dataset importer and validator; calibration profile management and photo calibration script; live ingest server and protocol; dashboard; desktop launcher; evaluation scripts \\
+Reused (libraries) & OpenCV (ArUco detection, IPPE PnP, checkerboard calibration), NumPy/SciPy (linear algebra, rotations), FastAPI, React, Matplotlib, Plotly \\
+Configured / external & OpenCamera Sensors app for recording; Kalibr calibration file for the S21 FE \\
+\bottomrule
+\end{tabularx}
+
+\end{document}

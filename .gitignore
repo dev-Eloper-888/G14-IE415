@@ -1,0 +1,48 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# =========================
+# Android and Gradle
+# =========================
+.gradle/
+.gradle_home/
+local.properties
+*.apk
+*.aab
+
+# =========================
+# IDE
+# =========================
+.vscode/
+.idea/
+
+# =========================
+# Environment and credentials
+# =========================
+.env
+.env.*
+!.env.example
+
+# =========================
+# Datasets and generated results
+# =========================
+samples/
+logs/
+results/
+benchmark_results/
+
+# =========================
+# Temporary and system files
+# =========================
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

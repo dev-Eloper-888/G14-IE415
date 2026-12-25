@@ -1,0 +1,106 @@
+\documentclass[11pt]{article}
+\def\doctype{Project Proposal}
+\input{ie415-common}
+
+\begin{document}
+\ietitlepage{\projectfacts}
+\tableofcontents
+\newpage
+
+\section{Problem Interpretation}
+A person walks through an indoor room in which ArUco markers (dictionary \texttt{DICT\_4X4\_50}, IDs 0--9,
+10\,cm side length) are fixed to the walls. A hand-held smartphone records camera frames and
+inertial measurements (accelerometer and gyroscope). The system must
+\begin{itemize}[nosep]
+  \item estimate a continuous trajectory of the phone, also while no marker is visible;
+  \item detect and uniquely identify the markers and estimate their pose relative to the camera;
+  \item build a persistent marker map in a common world frame (marker 0);
+  \item use repeated marker observations to correct drift, check consistency and relocalise in a later run;
+  \item display the trajectory together with the marker map and report quantitative accuracy.
+\end{itemize}
+We interpret the markers primarily as \textbf{landmarks} (poses unknown, estimated online) that
+become \textbf{relocalisation references} once a map has been saved. They complement, not replace,
+the inertial estimate: between marker sightings the state is propagated by the IMU.
+
+\section{Selected Architecture}
+We select the \textbf{phone--laptop hybrid} architecture (handout \S4.3), combined with an
+\textbf{offline replay} path (\S4.5) so that the same recording can be re-processed while the
+estimator is improved.
+\begin{itemize}[nosep]
+  \item \textbf{Phone:} records video (1920$\times$1080, 30\,fps) and IMU ($\approx$400\,Hz) with timestamps
+        from one sensor clock. Recording uses the OpenCamera Sensors app; a custom Android app adds
+        live streaming of JPEG frames and IMU samples over Wi-Fi (TCP).
+  \item \textbf{Laptop:} a Python backend performs calibration, marker detection, visual--inertial
+        estimation, mapping and evaluation; a web dashboard provides the user interface.
+\end{itemize}
+
+\section{Hardware}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Item & Use \\ \midrule
+Samsung Galaxy S21 FE & Primary recording phone (camera + IMU) \\
+OnePlus CPH2805 & Second phone used for later recordings \\
+Windows 11 laptop & Processing, dashboard, live ingest server \\
+Printed ArUco markers & 10 markers, \texttt{DICT\_4X4\_50}, 10\,cm \\
+Printed checkerboard & 9$\times$6 inner corners, 20\,mm squares, for intrinsic calibration \\
+\bottomrule
+\end{tabularx}
+
+\section{Software}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Component & Technology \\ \midrule
+Estimation backend & Python 3, FastAPI, NumPy, SciPy, OpenCV (ArUco, calibration) \\
+Visualisation & React + TypeScript + Tailwind dashboard; Matplotlib / Plotly plots \\
+Phone software & OpenCamera Sensors (recording); custom Kotlin app (live streaming) \\
+Calibration & Kalibr (S21 FE profile), OpenCV checkerboard calibration \\
+Testing & pytest \\
+\bottomrule
+\end{tabularx}
+We implement the estimator ourselves (error-state EKF) instead of wrapping a SLAM library, so that the
+role of the ArUco landmarks in the estimation is explicit and analysable.
+
+\section{Planned Method}
+\begin{enumerate}[nosep]
+  \item Synchronise camera frames and IMU samples on the shared sensor clock.
+  \item Calibrate camera intrinsics; use a nominal camera--IMU rotation for a landscape-held phone.
+  \item Detect markers, estimate $\T{C}{M}$ per marker with IPPE (square planar PnP).
+  \item Propagate a 15-state error-state EKF with the IMU; initialise unseen markers as landmarks
+        with $\T{W}{M}=\T{W}{C}\,\T{C}{M}$; use mapped markers as pose measurements
+        $\T{W}{C}=\T{W}{M}(\T{C}{M})^{-1}$.
+  \item Save the landmark map; reload it in a later run for relocalisation.
+  \item Evaluate against an IMU-only baseline and with held-out marker observations.
+\end{enumerate}
+
+\section{Responsibilities}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Member & Responsibilities \\ \midrule
+DEV PARMAR (202401138) & \emph{[to be filled in by the team]} \\
+AARUSHI SHAH (202401193) & \emph{[to be filled in by the team]} \\
+\bottomrule
+\end{tabularx}
+
+\section{Milestones}
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+Milestone & Expected outcome & Status \\ \midrule
+M1 & Problem formulation, architecture, stack, system diagram & done \\
+M2 & Camera + IMU acquisition, timestamps, camera calibration & done \\
+M3 & Reliable ArUco detection and camera-to-marker pose & done \\
+M4 & Inertial trajectory without marker correction (baseline) & done \\
+M5 & Marker map, repeated landmark observation, visualisation & done \\
+M6 & Drift correction, relocalisation; baseline comparison & done \\
+M7 & Final experiments, evaluation, interface, report, demo & in progress \\
+\bottomrule
+\end{tabularx}
+
+\section{Risks}
+\begin{itemize}[nosep]
+  \item Camera--IMU rotation and time offset are not calibrated (Kalibr file has an identity $T_{bc}$);
+        a wrong value corrupts the inertial prediction.
+  \item Long segments without visible markers let inertial drift grow quickly on phone-grade IMUs.
+  \item No external ground truth; accuracy is measured against marker-based poses.
+\end{itemize}
+
+\end{document}

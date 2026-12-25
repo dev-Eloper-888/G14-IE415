@@ -1,0 +1,243 @@
+\documentclass[11pt]{article}
+\def\doctype{Technical Report}
+\input{ie415-common}
+
+\begin{document}
+\ietitlepage{\projectfacts}
+\tableofcontents
+\newpage
+
+\section{Introduction}
+Indoor localisation cannot rely on GNSS, and the inertial sensors of a smartphone drift within seconds
+when integrated on their own. Fiducial markers such as ArUco tags are uniquely identifiable and give a
+full 6-DoF camera pose from a single image, which makes them well suited as landmarks that bound
+inertial drift.
+
+This project builds a complete system in which a hand-held phone records camera and IMU data while a
+person walks through a room with ArUco markers. A laptop runs a visual--inertial estimator that maps the
+markers online, corrects the trajectory whenever a marker is seen, saves the map and relocalises
+in later runs. A dashboard (packaged as a desktop app) covers capture, processing, inspection and
+visualisation; a live mode runs the same estimator on data streamed from the phone.
+
+\paragraph{Contributions.}
+\begin{itemize}[nosep]
+  \item An error-state EKF (15 states) with online ArUco landmark initialisation, pose updates,
+        re-anchoring after marker-free segments, a walking constraint and map reuse (own implementation).
+  \item An acquisition path for OpenCamera Sensors recordings and a live TCP streaming path.
+  \item Calibration profile management, including checkerboard calibration from still photos.
+  \item Experiments on four recordings with two phones, with an IMU-only baseline and hold-out evaluation.
+\end{itemize}
+
+\section{System Overview}
+The architecture is a phone--laptop hybrid with offline replay (details in the System Design Document).
+Recordings are converted into a dataset format (frames, IMU CSVs, manifest), validated and processed by
+the FastAPI backend; results are shown in the React dashboard.
+
+\section{Mathematical Formulation}
+\subsection{Frames and transforms}
+World $W$ (marker 0, gravity-aligned for output), body/IMU $B$, camera $C_k$, marker $M_i$.
+$\T{A}{B}\in SE(3)$ maps coordinates from $B$ to $A$. The camera--IMU rotation is nominal for a phone held
+in landscape:
+\[
+\R{C}{B}=\begin{bmatrix}0&-1&0\\-1&0&0\\0&0&-1\end{bmatrix}, \qquad {}^{C}t_B=\vect 0 .
+\]
+
+\subsection{State and IMU model}
+\[
+\vect{x}_k=\begin{bmatrix}\vect{p}_k^\top & \vect{v}_k^\top & \vect{q}_k^\top & \vect{b}_{a,k}^\top & \vect{b}_{\omega,k}^\top\end{bmatrix}^\top
+\]
+\[
+\vect\omega_m=\vect\omega+\vect b_\omega+\vect n_\omega,\qquad
+\vect a_m=R_{WB}^\top(\vect a_W-\vect g_W)+\vect b_a+\vect n_a .
+\]
+The error state $\delta\vect x=[\delta\vect p,\delta\vect v,\delta\vect\theta,\delta\vect b_a,\delta\vect b_\omega]\in\mathbb R^{15}$
+uses $R=\hat R\,\mathrm{Exp}(\delta\vect\theta)$. Propagation over $\Delta t$ uses midpoint IMU values:
+\begin{align*}
+\hat R_{k+1}&=\hat R_k\,\mathrm{Exp}\big((\bar{\vect\omega}-\hat{\vect b}_\omega)\Delta t\big),\\
+\hat{\vect v}_{k+1}&=\hat{\vect v}_k+\big(\hat R_k(\bar{\vect a}-\hat{\vect b}_a)+\vect g\big)\Delta t,\\
+\hat{\vect p}_{k+1}&=\hat{\vect p}_k+\hat{\vect v}_k\Delta t+\tfrac12\big(\hat R_k(\bar{\vect a}-\hat{\vect b}_a)+\vect g\big)\Delta t^2,
+\end{align*}
+and $P_{k+1}=F P_k F^\top+Q$ with the standard error-state Jacobian $F$ and noise densities
+0.08 (accelerometer), 0.004 (gyroscope), 0.002 and 0.0002 (bias random walks).
+
+\subsection{Marker measurements}
+Detection of marker $M_i$ in frame $C_k$ gives $\T{C_k}{M_i}$ (IPPE square PnP, 10\,cm). Then
+\[
+\T{W}{M_i}=\T{W}{C_k}\,\T{C_k}{M_i}\quad\text{(initialisation)},\qquad
+\T{W}{C_k}=\T{W}{M_i}\,(\T{C_k}{M_i})^{-1}\quad\text{(measurement)} .
+\]
+A new marker is initialised after 5 observations as the weighted average of the first expression; the
+camera pose comes from co-visible mapped markers if possible, otherwise from the filter (inertial bridging).
+For a mapped marker the body pose $R_m=\R{W}{C}\R{C}{B}$, $\vect p_m={}^Wt_C$ gives
+\[
+\vect r=\begin{bmatrix}\vect p_m-\hat{\vect p}\\ \mathrm{Log}(\hat R^\top R_m)\end{bmatrix},\quad
+H=\begin{bmatrix}I&0&0&0&0\\0&0&I&0&0\end{bmatrix},\quad
+\Lambda=\mathrm{diag}\big((0.04s)^2 I_3,\ (3^\circ s)^2 I_3\big),
+\]
+with $s=\max(1,d/1\,\mathrm m)\max(1,\mathrm{rmse}/0.5\,\mathrm{px})$. The update uses the Joseph form.
+Gross outliers ($d^2=\vect r^\top S^{-1}\vect r>200$) are rejected during continuous tracking. After more than
+2\,s without any marker update, a gated sighting instead \emph{re-anchors} position and velocity to the
+measurement (orientation kept, covariance re-initialised).
+
+\subsection{Walking constraint}
+Every 20 IMU samples the pseudo-measurement $0=\vect u^\top\vect v+n$, $\sigma_n=0.15$\,m/s, with $\vect u$
+the world up direction, limits vertical velocity drift for hand-held walking.
+
+\subsection{Relation to graph optimisation}
+The handout's objective $\min\sum_k\|\vect r_{\mathrm{VIO}}\|^2_{\Sigma_k}+\sum_{(k,i)}\|\vect r_{\mathrm{marker}}\|^2_{\Lambda_{ki}}$
+is approximated recursively: the IMU prediction plays the role of $\vect r_{\mathrm{VIO}}$ and each marker
+update adds one $\vect r_{\mathrm{marker}}$ term for the current state only. Landmarks are not part of the
+filter state; once initialised they are kept fixed, so past poses and landmark positions are not
+re-optimised (no smoothing).
+
+\subsection{Metrics}
+No external ground truth was available. We therefore report:
+\begin{itemize}[nosep]
+  \item \textbf{Hold-out RMSE}: every 4th marker frame is withheld from the filter; the error is
+        $e_p(k)=\|\hat{\vect p}(k)-\vect p_{\mathrm{marker}}(k)\|_2$ between the filter prediction and the
+        marker-derived pose, and $\mathrm{RMSE}=\sqrt{\tfrac1N\sum e_p(k)^2}$.
+  \item \textbf{In-sample RMSE}: the same against frames that were used.
+  \item \textbf{Re-observation residual}: position/rotation residual when a marker is seen again after
+        $\geq2$\,s (loop-closure residual).
+  \item \textbf{Path length and endpoint separation} compared with the IMU-only baseline.
+  \item \textbf{Detection rate} and \textbf{runtime} (real-time factor).
+\end{itemize}
+
+\section{Implementation}
+\begin{itemize}[nosep]
+  \item \textbf{Acquisition.} OpenCamera Sensors records 1920$\times$1080 video at 30\,fps and IMU at
+        $\approx$400\,Hz on the \texttt{SensorEvent} clock; \texttt{import\_opencamera.py} converts and validates.
+        The custom Android app streams 1280$\times$720 JPEG frames (10\,fps default) and all IMU samples over TCP.
+  \item \textbf{Calibration.} Kalibr profile for the S21 FE; checkerboard photos for the OnePlus
+        (\S\ref{sec:calib}). Profiles are versioned; detections are cached per profile.
+  \item \textbf{Estimator.} \texttt{backend/app/services/vi\_slam\_service.py} (Python/NumPy); live variant in
+        \texttt{live\_service.py}.
+  \item \textbf{Interface.} Dashboard tabs: Overview, Dataset Manager, Camera Calibration, 2D Vision, IMU
+        Analytics, 3D SLAM Viewer (Run VI-SLAM, map reuse, metrics, interactive 3D view), Live Stream, Evaluation.
+  \item \textbf{Tests.} 70 unit tests pass (21 skipped for missing legacy datasets).
+\end{itemize}
+
+\section{Camera Calibration}\label{sec:calib}
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+ & S21 FE (Kalibr file) & OnePlus CPH2805 (checkerboard) \\ \midrule
+Resolution & 1920$\times$1080 & 4096$\times$3072 photos $\rightarrow$ 1920$\times$1080 \\
+$f_x, f_y$ [px] & 1498.51, 1497.31 & 1576.38, 1579.03 \\
+$c_x, c_y$ [px] & 957.00, 531.79 & 968.68, 538.29 \\
+$k_1, k_2, p_1, p_2$ & $-0.0066,\ 0.1957,\ -0.0021,\ -0.0035$ & $0.1403,\ -0.2465,\ -0.0024,\ -0.0010$ \\
+RMS reprojection & not given in the file & 1.261\,px (19 of 20 photos) \\
+\bottomrule
+\end{tabularx}
+
+The OnePlus values assume the video is the full sensor width centre-cropped to 16:9; this was not
+verified against the video itself. The camera--IMU rotation and time offset were not calibrated for
+either phone.
+
+\section{Experiments}
+\subsection{Setup}
+Room with ArUco markers \texttt{DICT\_4X4\_50} (IDs 0--9, 10\,cm). Phone held in landscape while walking.
+Four recordings (Dataset Description):
+
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+Handout experiment & Recording & Notes \\ \midrule
+Simple path & \texttt{035232} (S21 FE, 20.7\,s) & markers on one side of the room \\
+Marker-loss path & \texttt{062909} (OnePlus) & no marker at 12--20\,s and 31--35\,s \\
+Closed-loop path & \texttt{062909} (OnePlus, 39.4\,s) & loop around the room, back to the start wall \\
+Repeat run & \texttt{035618} (S21 FE, 73.9\,s) & relocalised on the map of \texttt{035232} \\
+Difficult condition & \texttt{063154} (OnePlus, 41.2\,s) & sparse markers: 27\,\% of frames, 30.7\,s without marker 0 \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Results}
+\begin{tabularx}{\linewidth}{@{}lrrrrX@{}}
+\toprule
+Recording & Det.\ rate & Hold-out & In-sample & Path SLAM / IMU & Landmarks \\ \midrule
+\texttt{035232} & 71.9\,\% & 0.152\,m & 0.127\,m & 6.9 / 55.9\,m & 0, 2, 4, 5, 7 \\
+\texttt{035618} (map reuse) & 2.2\,\% & 0.105\,m$^\dagger$ & 0.968\,m & 33.4 / 70.6\,m & map of \texttt{035232} \\
+\texttt{062909} & 69.3\,\% & 0.131\,m & 0.101\,m & 36.4 / 253.0\,m & 0, 2, 4, 5, 7 \\
+\texttt{063154} & 27.3\,\% & 0.902\,m & 0.364\,m & 41.1 / 657.0\,m & 0, 2, 3 \\
+\bottomrule
+\end{tabularx}
+{\small $^\dagger$ only 11 hold-out frames. In \texttt{035618} markers are visible in only 48 of 2218 frames; the filter starts at the relocalisation (57.9\,s, marker 0) and runs for the last 16.5\,s.}
+
+\begin{tabularx}{\linewidth}{@{}lrrrrr@{}}
+\toprule
+Recording & Endpoint SLAM vs.\ IMU-only & Runtime & Real-time factor & Updates & Re-anchors \\ \midrule
+\texttt{035232} & 19.9\,m & 1.84\,s & 11.5$\times$ & 607 & 0 \\
+\texttt{035618} & 19.1\,m & 1.08\,s & 15.3$\times$ & 44 & 0 \\
+\texttt{062909} & 104.0\,m & 3.36\,s & 11.7$\times$ & 1261 & 1 \\
+\texttt{063154} & 110.5\,m & 2.79\,s & 14.8$\times$ & 319 & 0 \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{Loop-closure / re-observation residuals.}
+\begin{itemize}[nosep]
+  \item \texttt{062909}: marker 5 re-seen at 34.9\,s after 31.2\,s: residual 15.4\,m, 8.4$^\circ$ (re-anchored);
+        marker 4 at 36.0\,s: 0.16\,m, 4.6$^\circ$ (after re-anchoring).
+  \item \texttt{063154}: marker 0 re-seen at 38.6\,s after 30.7\,s: residual 4.8\,m, 27.5$^\circ$.
+\end{itemize}
+
+\paragraph{Live mode.} Replaying \texttt{035232} through the TCP protocol mapped the same five markers with
+150 marker updates at 16--18\,ms processing per frame. End-to-end streaming from a phone over Wi-Fi was
+not part of the evaluated experiments.
+
+\fig{figures/20261208_035232_map.png}{\linewidth}{\texttt{035232}: marker map and VI-SLAM trajectory (S21 FE).}
+\fig{figures/20261208_035618_map.png}{\linewidth}{\texttt{035618}: repeat run relocalised on the map of \texttt{035232}.}
+\fig{figures/20261208_062909_map.png}{\linewidth}{\texttt{062909}: closed loop with two marker-free segments (OnePlus).}
+\fig{figures/20261208_063154_map.png}{\linewidth}{\texttt{063154}: sparse markers (OnePlus).}
+
+\section{Discussion}
+\begin{itemize}
+  \item \textbf{Markers bound drift.} The IMU-only baseline travels 55.9--657\,m in 20--41\,s, i.e.\ it is
+        unusable on its own. With marker updates the hold-out error is 0.13--0.15\,m whenever markers are
+        visible in most frames (\texttt{035232}, \texttt{062909}).
+  \item \textbf{Marker-free segments dominate the error.} Each second without a marker adds quickly growing
+        position error. In \texttt{062909} the 8\,s and 4\,s gaps give a 15.4\,m residual at loop closure, so
+        the relative placement of the two marker groups (4, 5, 7 vs.\ 0, 2) is not reliable and the plotted
+        loop is distorted. Hold-out RMSE only measures frames where markers are visible and does not show this.
+  \item \textbf{Likely causes.} The residuals are far larger than phone IMU noise alone explains over 4--8\,s,
+        which points to systematic errors: the uncalibrated camera--IMU rotation and time offset (nominal values
+        taken from the S21 FE setup), the unverified video crop of the OnePlus calibration, and velocity
+        estimates corrupted by noisy single-marker poses before a gap. A data-driven check of the rotation
+        and offset (gyro vs.\ marker rotations) was attempted but did not give a consistent result yet.
+  \item \textbf{Relocalisation works but depends on visibility.} In \texttt{035618} the saved map is found on
+        marker 0 at 57.9\,s; before that no mapped marker is visible, so no pose in the map frame exists.
+  \item \textbf{No smoothing.} Landmarks initialised by inertial bridging keep their error, because the
+        filter does not re-optimise past states.
+\end{itemize}
+
+\section{Limitations}
+\begin{itemize}[nosep]
+  \item No external ground truth; all accuracy numbers are relative to marker-derived poses.
+  \item Camera--IMU extrinsics and time offset not calibrated; lever arm ignored.
+  \item Filter without landmark states or loop-closure optimisation; landmark errors are not corrected later.
+  \item Marker placement and heights not surveyed; no tape-measured reference distances reported.
+  \item Difficult-condition experiments limited to sparse markers (no lighting / occlusion tests).
+\end{itemize}
+
+\section{Conclusion and Future Work}
+The system meets the functional chain of the handout: synchronised camera and IMU acquisition,
+calibration, unique marker detection and pose estimation, a continuous trajectory, an online landmark map
+with persistence and relocalisation, an IMU-only baseline, quantitative metrics and a usable interface with
+live and offline modes. When markers are visible the estimate stays within about 0.15\,m of the marker
+poses; across marker-free segments of several seconds it does not, and loops do not close correctly.
+
+Next steps, in order of expected impact:
+\begin{enumerate}[nosep]
+  \item calibrate camera--IMU rotation and time offset (Kalibr or the gyro/marker rotation method);
+  \item add landmarks to the state or a pose-graph back end so that a loop closure corrects past poses and the map;
+  \item survey marker positions and a floor path to obtain ground truth;
+  \item record with denser markers and repeat the marker-loss and difficult-condition experiments.
+\end{enumerate}
+
+\begin{thebibliography}{9}
+\bibitem{sola} J. Sol\`a, \emph{Quaternion kinematics for the error-state Kalman filter}, arXiv:1711.02508, 2017.
+\bibitem{aruco} S. Garrido-Jurado, R. Mu\~noz-Salinas, F. J. Madrid-Cuevas, M. J. Mar\'in-Jim\'enez, \emph{Automatic generation and detection of highly reliable fiducial markers under occlusion}, Pattern Recognition, 2014.
+\bibitem{ippe} T. Collins, A. Bartoli, \emph{Infinitesimal Plane-Based Pose Estimation}, International Journal of Computer Vision, 2014.
+\bibitem{kalibr} P. Furgale, J. Rehder, R. Siegwart, \emph{Unified temporal and spatial calibration for multi-sensor systems}, IROS, 2013.
+\bibitem{opencv} OpenCV, \emph{Open Source Computer Vision Library}, \url{https://opencv.org/}.
+\bibitem{handout} IE415: Control of Autonomous Systems, \emph{Visual--Inertial SLAM with Fiducial Landmark Anchors}, Course Project Handout, Dhirubhai Ambani University, 2026.
+\end{thebibliography}
+
+\end{document}

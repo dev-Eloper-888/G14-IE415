@@ -1,0 +1,158 @@
+\documentclass[11pt]{article}
+\def\doctype{System Design Document}
+\input{ie415-common}
+
+\begin{document}
+\ietitlepage{\projectfacts}
+\tableofcontents
+\newpage
+
+\section{Architecture}
+The system follows the phone--laptop hybrid architecture. Acquisition is separated from estimation:
+every recording becomes a dataset on disk that can be replayed through the same estimator, while a
+live path runs the identical filter frame by frame on data streamed from the phone.
+
+\begin{figure}[h!]\centering
+\begin{tikzpicture}[node distance=7mm and 9mm, every node/.style={font=\small},
+  box/.style={draw, rounded corners, fill=ietheme!10, align=center, minimum height=9mm, text width=3.3cm},
+  arr/.style={-Stealth, thick}]
+\node[box] (oc) {OpenCamera Sensors\\ MP4 + IMU CSV};
+\node[box, right=of oc] (app) {Android app (Live)\\ JPEG + IMU over TCP};
+\node[box, below=of oc] (imp) {Importer\\ \texttt{import\_opencamera.py}};
+\node[box, below=of app] (live) {Live ingest server\\ TCP :8765};
+\node[box, below=12mm of $(imp)!0.5!(live)$, text width=7.6cm] (be) {FastAPI backend: datasets $\rightarrow$ calibration profiles $\rightarrow$ ArUco detection $\rightarrow$ VI-SLAM (ES-EKF) $\rightarrow$ evaluation};
+\node[box, below=of be, text width=7.6cm] (ui) {React dashboard (desktop app window)\\ map, trajectory, markers, diagnostics};
+\draw[arr] (oc) -- (imp); \draw[arr] (app) -- (live);
+\draw[arr] (imp) -- (be); \draw[arr] (live) -- (be); \draw[arr] (be) -- node[right]{REST \texttt{/api/v1}} (ui);
+\end{tikzpicture}
+\caption{System architecture and data flow.}
+\end{figure}
+
+\subsection{Components}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Component & Responsibility \\ \midrule
+\texttt{scripts/import\_opencamera.py} & Converts an OpenCamera Sensors recording into the dataset format, validates it, registers its calibration profile \\
+\texttt{dataset\_service} & Upload, validation (monotonic timestamps, rates, counts), listing \\
+\texttt{calibration\_profile\_service} & Import / edit / activate / export camera calibration profiles \\
+\texttt{vi\_slam\_service} & ArUco pose extraction (cached per calibration), error-state EKF with online landmarks, map reuse, outputs and metrics \\
+\texttt{live\_service} & TCP ingest of the phone stream, online VI-SLAM, live state for the dashboard, session saved as a dataset \\
+\texttt{evaluation\_service} & Benchmark of IMU dead-reckoning vs.\ EKF without and with markers \\
+Dashboard (\texttt{frontend/}) & Dataset manager, calibration editor, 2D vision, IMU analytics, 3D SLAM viewer, live stream, evaluation \\
+\texttt{VISlam.pyw} & Desktop launcher: starts the backend, opens the dashboard window \\
+\bottomrule
+\end{tabularx}
+
+\section{Coordinate Frames}
+\begin{itemize}[nosep]
+  \item $W$: world frame. Internally the first marker seen is the provisional origin; outputs are
+        re-expressed in the frame of \textbf{marker 0}, rotated so that $z$ points up (gravity-aligned).
+  \item $B$: IMU/body frame of the phone (Android sensor axes).
+  \item $C_k$: camera frame at frame $k$ ($x$ right, $y$ down, $z$ forward, OpenCV convention).
+  \item $M_i$: frame of marker $i$ (centre of the square, $z$ out of the marker).
+\end{itemize}
+A transform $\T{A}{B}=\begin{bmatrix}\R{A}{B} & {}^{A}t_{B}\\ 0 & 1\end{bmatrix}$ maps coordinates from $B$ to $A$.
+
+\paragraph{Camera--IMU rotation.} The phone is held in landscape with the device $+x$ axis up. The
+nominal rotation from body to camera is
+\[
+\R{C}{B}=\begin{bmatrix}0&-1&0\\-1&0&0\\0&0&-1\end{bmatrix},\qquad {}^{C}t_{B}=\vect{0}.
+\]
+The Kalibr file of the S21 FE contains an identity $T_{bc}$ (no camera--IMU calibration was
+performed), so the nominal rotation is used for both phones; the lever arm is neglected.
+
+\section{Data Flow and Synchronisation}
+\begin{enumerate}[nosep]
+  \item OpenCamera Sensors writes the video, accelerometer and gyroscope CSVs (columns $x,y,z,t$ in
+        ns) and one timestamp per video frame, all on the Android \texttt{SensorEvent} clock. Frames and IMU
+        therefore share one timebase; no offset is estimated.
+  \item The importer decodes the MP4, writes \texttt{frames/frame\_XXXXXX.jpg}, \texttt{images.csv},
+        \texttt{imu\_accel.csv}, \texttt{imu\_gyro.csv}, \texttt{manifest.json} and validates the dataset.
+  \item The live path sends a hello (JSON), IMU batches (\texttt{>Bqfff}: kind, $t$, $x,y,z$) and frames
+        (\texttt{>qii} header + JPEG) over TCP; each message is \texttt{type(1 B) | length(4 B, big endian) | payload}.
+  \item In the filter the gyroscope is interpolated to the accelerometer timestamps; frames are
+        processed when the IMU propagation reaches their timestamp.
+\end{enumerate}
+
+\section{Calibration Procedure}
+\subsection{Camera intrinsics}
+Two sources are supported and stored as \emph{calibration profiles} (history + one active profile):
+\begin{itemize}[nosep]
+  \item \textbf{YAML import} (ORB-SLAM3, Kalibr or OpenCV format). The S21 FE uses the Kalibr profile
+        \texttt{S21FE\_Kalibr\_IMU\_SAVE.yaml} at 1920$\times$1080.
+  \item \textbf{Checkerboard photos} (\texttt{scripts/calibrate\_from\_photos.py}): 9$\times$6 inner
+        corners, 20\,mm squares, corners found with \texttt{findChessboardCornersSB} and refined with
+        sub-pixel accuracy, \texttt{calibrateCamera} with $k_3$ fixed. Photos (4096$\times$3072) are converted to the
+        1920$\times$1080 video assuming the video uses the full sensor width, centre-cropped to 16:9:
+        $s = 1920/4096$, $f_x' = s f_x$, $f_y' = s f_y$, $c_x' = s c_x$, $c_y' = s c_y - (3072 s-1080)/2$.
+\end{itemize}
+Every edit creates a new profile; ArUco detections are cached per profile, so the estimator always
+uses the active calibration.
+
+\subsection{Camera--IMU}
+Not calibrated; nominal rotation above, zero lever arm, zero time offset. This is the main known
+limitation of the system.
+
+\section{Estimation Method}
+\subsection{State and propagation}
+\[
+\vect{x}=\begin{bmatrix}\vect{p}^\top & \vect{v}^\top & \vect{q}^\top & \vect{b}_a^\top & \vect{b}_\omega^\top\end{bmatrix}^\top,\qquad
+\delta\vect{x}\in\mathbb{R}^{15}
+\]
+with a right-multiplicative rotation error $R = \hat R\,\mathrm{Exp}(\delta\vect\theta)$. Every IMU
+interval is integrated with midpoint values $\bar{\vect a}, \bar{\vect\omega}$:
+\[
+R_{k+1}=R_k\,\mathrm{Exp}\big((\bar{\vect\omega}-\vect b_\omega)\Delta t\big),\quad
+\vect v_{k+1}=\vect v_k+\big(R_k(\bar{\vect a}-\vect b_a)+\vect g\big)\Delta t,\quad
+\vect p_{k+1}=\vect p_k+\vect v_k\Delta t+\tfrac12\big(R_k(\bar{\vect a}-\vect b_a)+\vect g\big)\Delta t^2 .
+\]
+Continuous noise densities: accelerometer 0.08, gyroscope 0.004, bias random walks 0.002 / 0.0002.
+Gravity direction is initialised from the mean accelerometer reading in a 1\,s window around the first
+marker frame; the initial pose comes from that marker.
+
+\subsection{Marker measurements}
+Markers are detected with \texttt{DICT\_4X4\_50} and sub-pixel corner refinement; the pose of each
+marker is computed with \texttt{solvePnPGeneric(IPPE\_SQUARE)} (10\,cm side), keeping the solution with
+the lowest reprojection error.
+\begin{itemize}
+  \item \textbf{Landmark initialisation.} An unseen marker is initialised after 5 observations as the
+        weighted average of $\T{W}{M}=\T{W}{C}\,\T{C}{M}$. $\T{W}{C}$ comes from co-visible mapped markers
+        when available, otherwise from the current filter estimate (inertial bridging).
+  \item \textbf{Pose update.} A mapped marker gives a camera pose $\T{W}{C}=\T{W}{M}(\T{C}{M})^{-1}$ and hence a
+        body pose $R_{meas}=\R{W}{C}\R{C}{B}$, $\vect p_{meas}={}^{W}t_C$. Residual and Jacobian:
+        \[
+        \vect r=\begin{bmatrix}\vect p_{meas}-\hat{\vect p}\\ \mathrm{Log}(\hat R^\top R_{meas})\end{bmatrix},\qquad
+        H=\begin{bmatrix}I_3&0&0&0&0\\0&0&I_3&0&0\end{bmatrix},
+        \]
+        with $\sigma_p=0.04\,s$\,m and $\sigma_\theta=3^\circ\,s$, where $s=\max(1,d/1\,\mathrm{m})\cdot\max(1,\mathrm{rmse}/0.5\,\mathrm{px})$
+        inflates the noise with distance $d$ and reprojection error. Joseph-form covariance update.
+  \item \textbf{Outlier gate.} Updates with Mahalanobis distance $d^2>200$ are rejected while the marker is
+        tracked continuously (IPPE flips).
+  \item \textbf{Re-anchoring.} If no marker update happened for more than 2\,s and the update fails the gate,
+        position and velocity are reset to the marker measurement and their covariance is re-initialised
+        (orientation is kept). Events are logged as \texttt{reanchors}.
+  \item \textbf{Walking constraint.} Every 20 IMU samples a pseudo-measurement $\vect u^\top\vect v=0$
+        ($\vect u$ = world up, $\sigma=0.15$\,m/s) limits vertical drift of hand-held walking.
+\end{itemize}
+
+\subsection{Map persistence and relocalisation}
+The landmark poses are saved per dataset (\texttt{slam\_map.json}). With \texttt{map\_from} the saved
+landmarks are loaded as a fixed map; the filter starts at the first frame showing a mapped marker
+(relocalisation time and marker are reported) and new markers are added to the map.
+
+\subsection{Baselines and outputs}
+\begin{itemize}[nosep]
+  \item \textbf{IMU only:} the same filter with marker updates disabled.
+  \item \textbf{Hold-out:} every 4th marker frame is withheld from the filter and its marker-derived pose
+        is compared with the filter prediction.
+\end{itemize}
+Outputs per run: trajectory CSV, landmark map, \texttt{metrics.json}, static and interactive 3D plots, plus
+\texttt{room\_map.json}/\texttt{es\_ekf\_result.json} for the dashboard.
+
+\section{User Interface}
+The dashboard (also packaged as a desktop app) provides: dataset upload, listing and validation;
+calibration profile editor; per-frame marker detection view; IMU analytics; a \emph{Run VI-SLAM}
+action with optional map reuse and a 3D map/trajectory view with metrics; a live stream view
+(trajectory, markers, camera image, rates); and an evaluation benchmark.
+
+\end{document}

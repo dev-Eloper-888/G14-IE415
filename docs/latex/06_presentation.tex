@@ -1,0 +1,141 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usetheme{Madrid}
+\definecolor{ietheme}{HTML}{14B8A6}
+\usecolortheme[named=ietheme]{structure}
+\usepackage{amsmath,bm,booktabs,graphicx}
+\newcommand{\T}[2]{{}^{#1}\!T_{#2}}
+\newcommand{\R}[2]{{}^{#1}\!R_{#2}}
+\newcommand{\slidefig}[2]{\IfFileExists{#1}{\includegraphics[width=#2]{#1}}{\fbox{Missing: \texttt{\detokenize{#1}}}}}
+
+\title{Visual--Inertial SLAM with Fiducial Landmark Anchors}
+\subtitle{IE415: Control of Autonomous Systems --- Group 14}
+\author{Dev Parmar (202401138) \and Aarushi Shah (202401193)}
+\institute{DA-IICT, Dhirubhai Ambani University}
+\date{December 2026}
+
+\begin{document}
+\frame{\titlepage}
+
+\begin{frame}{Problem}
+\begin{itemize}
+  \item Person walks through a room with ArUco markers (\texttt{DICT\_4X4\_50}, IDs 0--9, 10\,cm)
+  \item Hand-held phone records camera + IMU
+  \item Goal: continuous trajectory + marker map in one frame, drift correction, relocalisation, evaluation
+  \item Markers act as \textbf{landmarks} (estimated online) and \textbf{relocalisation references} (saved map)
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Architecture: phone--laptop hybrid + offline replay}
+\begin{columns}
+\column{0.5\textwidth}
+\textbf{Phone}
+\begin{itemize}
+  \item OpenCamera Sensors: 1920$\times$1080 @30\,fps, IMU $\approx$400\,Hz, shared clock
+  \item Own Android app: live JPEG + IMU over TCP
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Laptop}
+\begin{itemize}
+  \item FastAPI backend: datasets, calibration profiles, ArUco, VI-SLAM, evaluation
+  \item React dashboard as desktop app
+  \item Live ingest server (TCP 8765)
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Estimator: 15-state error-state EKF (own implementation)}
+\[
+\bm x=[\bm p,\ \bm v,\ \bm q,\ \bm b_a,\ \bm b_\omega],\qquad R=\hat R\,\mathrm{Exp}(\delta\bm\theta)
+\]
+\begin{itemize}
+  \item IMU midpoint propagation at $\approx$400\,Hz
+  \item New marker (after 5 sightings): $\T{W}{M}=\T{W}{C}\,\T{C}{M}$
+  \item Mapped marker $\Rightarrow$ pose update: $\T{W}{C}=\T{W}{M}(\T{C}{M})^{-1}$, residual $[\Delta\bm p;\ \mathrm{Log}(\hat R^\top R_m)]$
+  \item Noise scaled by distance and reprojection error; Mahalanobis gate; re-anchoring after $>2$\,s without markers
+  \item Walking constraint: vertical velocity $\approx 0$ ($\sigma=0.15$\,m/s)
+  \item Map saved per run; reloaded for relocalisation, new markers added
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Calibration}
+\begin{columns}
+\column{0.5\textwidth}
+\textbf{S21 FE} (Kalibr file)
+\begin{itemize}
+  \item $f_x,f_y=1498.5,\ 1497.3$\,px
+  \item $c_x,c_y=957.0,\ 531.8$\,px
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{OnePlus CPH2805} (checkerboard)
+\begin{itemize}
+  \item 19 photos, 9$\times$6, 20\,mm, RMS 1.26\,px
+  \item scaled to video: $f_x,f_y=1576.4,\ 1579.0$\,px
+\end{itemize}
+\end{columns}
+\vspace{1em}
+Camera--IMU: nominal landscape rotation $\R{C}{B}$, no lever arm, no time offset --- \textbf{not calibrated}.
+\end{frame}
+
+\begin{frame}{Experiments}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Experiment & Recording & Note \\ \midrule
+Simple path & 035232 (S21 FE) & 20.7\,s \\
+Marker loss + closed loop & 062909 (OnePlus) & gaps 12--20\,s, 31--35\,s \\
+Repeat run & 035618 (S21 FE) & map of 035232 \\
+Difficult: sparse markers & 063154 (OnePlus) & 27\,\% frames with markers \\
+\bottomrule
+\end{tabular}
+\vspace{0.8em}
+
+Baseline: same filter without marker updates (IMU only). Reference: marker-derived poses (no external ground truth).
+\end{frame}
+
+\begin{frame}{Results}
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Recording & Det.\ rate & Hold-out & Path SLAM / IMU & Notes \\ \midrule
+035232 & 71.9\,\% & 0.152\,m & 6.9 / 55.9\,m & 5 landmarks \\
+035618 & 2.2\,\% & 0.105\,m & 33.4 / 70.6\,m & relocalised at 57.9\,s \\
+062909 & 69.3\,\% & 0.131\,m & 36.4 / 253.0\,m & loop residual 15.4\,m \\
+063154 & 27.3\,\% & 0.902\,m & 41.1 / 657.0\,m & residual 4.8\,m after 30.7\,s \\
+\bottomrule
+\end{tabular}
+\vspace{0.8em}
+\begin{itemize}
+  \item Runs 11--15$\times$ faster than real time; live replay 16--18\,ms/frame
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Map and trajectory}
+\centering
+\slidefig{figures/20261208_035232_map.png}{0.95\textwidth}
+\end{frame}
+
+\begin{frame}{Closed loop with marker loss (OnePlus)}
+\centering
+\slidefig{figures/20261208_062909_map.png}{0.95\textwidth}
+\end{frame}
+
+\begin{frame}{What we learned}
+\begin{itemize}
+  \item Markers turn a useless IMU-only estimate (55--657\,m) into $\approx$0.15\,m consistency while visible
+  \item Seconds without markers $\Rightarrow$ metres of error; loops do not close correctly
+  \item Hold-out RMSE hides this: it only measures frames with markers
+  \item Suspected systematic errors: uncalibrated camera--IMU rotation / time offset, unverified video crop
+  \item Filter keeps landmarks fixed: no correction of past poses after loop closure
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Next steps}
+\begin{enumerate}
+  \item Calibrate camera--IMU rotation and time offset
+  \item Landmarks in the state or pose-graph back end for loop closure
+  \item Surveyed marker positions / floor path as ground truth
+  \item Denser markers; repeat marker-loss and difficult-condition tests
+\end{enumerate}
+\vspace{1em}
+\centering Demo: dashboard $\rightarrow$ dataset $\rightarrow$ Run VI-SLAM $\rightarrow$ 3D view $\rightarrow$ live stream
+\end{frame}
+
+\end{document}

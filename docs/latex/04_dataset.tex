@@ -1,0 +1,93 @@
+\documentclass[11pt]{article}
+\def\doctype{Dataset Description}
+\input{ie415-common}
+
+\begin{document}
+\ietitlepage{\projectfacts}
+\tableofcontents
+\newpage
+
+\section{Environment}
+\begin{itemize}[nosep]
+  \item Indoor room with ArUco markers from \texttt{DICT\_4X4\_50}, IDs 0--9, printed at 10\,cm side length
+        and fixed to the walls. Marker 0 defines the world origin.
+  \item Markers observed in the recordings: 0, 2, 3, 4, 5, 7. In the OnePlus recordings markers 4, 5 and 7
+        are on the starting wall and markers 0 and 2 on the opposite wall.
+  \item \emph{Marker heights and the exact placement were not surveyed; add the measured values here.}
+\end{itemize}
+
+\section{Recording Setup}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Property & Value \\ \midrule
+Recording app & OpenCamera Sensors (video + IMU logging) \\
+Phones & Samsung Galaxy S21 FE; OnePlus CPH2805 \\
+Video & 1920$\times$1080, $\approx$30\,fps, MP4 \\
+IMU & accelerometer and gyroscope, $\approx$400\,Hz \\
+Timebase & Android \texttt{SensorEvent} clock (ns), shared by frames and IMU \\
+Phone orientation & landscape, device $+x$ axis up \\
+\bottomrule
+\end{tabularx}
+
+\section{Recordings}
+Dataset IDs are \texttt{opencamera\_20261208\_<hhmmss>}.
+
+{\small\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{@{}lllrrrX@{}}
+\toprule
+Dataset & Phone & Calibration & Duration & Frames & Accel / gyro & Purpose \\ \midrule
+\texttt{035232} & S21 FE & Kalibr & 20.7\,s & 620 & 8543 / 8549 & map building \\
+\texttt{035618} & S21 FE & Kalibr & 73.9\,s & 2218 & 30017 / 30023 & repeat run (relocalisation) \\
+\texttt{062909} & OnePlus & checkerboard & 39.4\,s & 1170 & 15863 / 15862 & closed loop around the room \\
+\texttt{063154} & OnePlus & checkerboard & 41.2\,s & 1227 & 16602 / 16597 & sparse markers, long marker loss \\
+\bottomrule
+\end{tabularx}}
+
+Live sessions recorded through the TCP ingest are stored in the same format as
+\texttt{live\_<timestamp>}.
+
+\section{Raw Format (OpenCamera Sensors)}
+\begin{lstlisting}
+samples/VID_<id>.mp4
+samples/<id>/VID_<id>accel.csv           x, y, z, t_ns   (m/s^2)
+samples/<id>/VID_<id>gyro.csv            x, y, z, t_ns   (rad/s)
+samples/<id>/VID_<id>magnetic.csv        not used
+samples/<id>/VID_<id>_imu_timestamps.csv one t_ns per video frame
+samples/<id>/*.jpg                       snapshots every ~2 s (named by t_ns), not used
+\end{lstlisting}
+
+\section{Processed Format}
+\begin{lstlisting}
+<dataset_id>/
+  manifest.json            device, camera settings, counts, duration, timebase
+  frames/frame_XXXXXX.jpg  decoded video frames
+  images.csv               frame_index, timestamp_nanos, file_name, exposure_time_nanos
+  imu_accel.csv            timestamp_ns, ax, ay, az  (m/s^2)
+  imu_gyro.csv             timestamp_ns, gx, gy, gz  (rad/s)
+  validation_summary.json  validator result
+  aruco_cache_<calib>_100mm.json  marker detections per calibration profile
+  vi_slam/, room_map.json, es_ekf_result.json   estimator outputs
+\end{lstlisting}
+Validation checks: presence and parsability of all files, a readable first frame, strictly monotonic
+timestamps in the camera, accelerometer and gyroscope streams, and timestamp jitter (warnings).
+All four recordings pass without errors.
+
+\section{Calibration Files}
+\subsection{Samsung Galaxy S21 FE (Kalibr)}
+\[
+K=\begin{bmatrix}1498.509&0&957.002\\0&1497.310&531.790\\0&0&1\end{bmatrix},\quad
+(k_1,k_2,p_1,p_2)=(-0.00663,\ 0.19565,\ -0.00207,\ -0.00349)
+\]
+IMU noise parameters in the file: gyroscope noise $5\times10^{-5}$, accelerometer noise $0.002$,
+gyroscope walk $10^{-4}$, accelerometer walk $10^{-3}$, rate 404\,Hz. $T_{bc}$ is an identity (not calibrated).
+
+\subsection{OnePlus CPH2805 (checkerboard photos)}
+19 of 20 photos used (one portrait photo skipped), 9$\times$6 inner corners, 20\,mm squares, RMS
+reprojection error 1.261\,px at 4096$\times$3072. Converted to the 1920$\times$1080 video:
+\[
+K=\begin{bmatrix}1576.38&0&968.68\\0&1579.03&538.29\\0&0&1\end{bmatrix},\quad
+(k_1,k_2,p_1,p_2,k_3)=(0.14033,\ -0.24647,\ -0.00244,\ -0.00102,\ 0)
+\]
+File: \texttt{samples/calib\_photos\_20261208.yaml}.
+
+\end{document}
